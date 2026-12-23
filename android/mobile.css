@@ -1,0 +1,20 @@
+#flexh-bar {right:12px;bottom:12px}
+#flexh-bar button {background:#10654f;min-height:44px;box-sizing:border-box}
+.flexh-box,.flexh-banner {max-width:100%;box-sizing:border-box;overflow-wrap:anywhere}
+.flexh-box :is(button,input:not([type=checkbox]),select){min-height:44px;max-width:100%;font-size:16px}
+#fb-mode {width:100%;min-width:0!important}
+#flexh-toast {width:min(90vw,350px);pointer-events:none}
+.table-responsive{overflow-x:auto}
+body{padding-bottom:65px!important}
+@media(max-width:620px){
+ #flexh-gpa{padding:12px}
+ #fh-table,#fh-table tbody{display:block}
+ #fh-table tr:not([data-code]){display:none}
+ #fh-table tr[data-code]{display:grid;grid-template-columns:1fr 1fr 44px;gap:8px;align-items:end;padding:10px 0}
+ #fh-table td{padding:0;min-width:0;border:0!important}
+ #fh-table td:first-child{grid-column:1/-1}
+ #fh-table td:nth-child(2):before{content:"Credits"}
+ #fh-table td:nth-child(3):before{content:"Grade"}
+ #fh-table :is(input,select,button){width:100%!important;margin:0}
+ #fh-out{gap:6px}
+}
