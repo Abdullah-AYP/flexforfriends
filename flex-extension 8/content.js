@@ -41,9 +41,123 @@
   const path = location.pathname.toLowerCase();
 
   const store = {
+    bindPlan,
     get: (area, keys) => new Promise((r) => chrome.storage[area].get(keys, r)),
     set: (area, obj) => new Promise((r) => chrome.storage[area].set(obj, r))
   };
+
+  // Keep the desktop draft in extension storage, separate from synced settings.
+  function studentRoll(text) {
+    // Both 23K-1234 (portal) and k231234 (university email) identify the same student.
+    const match = text.match(/\b(\d{2})\s*([A-Z])\s*[-–]?\s*(\d{4,5})\b/i);
+    if (match) return (match[1] + match[2] + match[3]).toUpperCase();
+    const campusFirst = text.match(/\b([klicpfm])(\d{2})[-–]?(\d{4,5})\b/i);
+    return campusFirst ? (campusFirst[2] + campusFirst[1] + campusFirst[3]).toUpperCase() : "";
+  }
+
+  function bindPlan(box, sems, courses, render) {
+    const status = $("#fh-status", box);
+    const identify = $("#fh-identify", box);
+    const reset = $("#fh-reset", box);
+    const table = $("#fh-table", box);
+    // FLEX may list terms newest first. Use the open term when available.
+    const active = sems.filter(s => s.courses.some(c => !c.done));
+    const term = active.at(-1)?.term || sems.at(-1).term || sems.length;
+    const ids = new Set(courses.map(c => c.id).filter(Boolean));
+    let key, lastWrite = 0, edited = false;
+
+    function save() {
+      edited = true;
+      if (!key) return;
+      const rows = $$("tr[data-code]", table).map(tr => ({
+        id: tr.dataset.id,
+        name: $(".fh-name", tr).value,
+        credits: $(".fh-cr", tr).value,
+        grade: $(".fh-gr", tr).value
+      }));
+      const kept = new Set(rows.map(r => r.id));
+      const removed = [...ids].filter(id => !kept.has(id));
+      write({ rows, removed });
+    }
+
+    async function write(plan) {
+      const seq = ++lastWrite;
+      status.textContent = "Saving…";
+      try {
+        if (plan) await chrome.storage.local.set({ [key]: plan });
+        else await chrome.storage.local.remove(key);
+        if (seq === lastWrite) status.textContent = plan ? "Saved on this device" : "Plan reset";
+      } catch {
+        if (seq === lastWrite) status.textContent = "Couldn’t save. Check extension storage.";
+      }
+    }
+
+    function restore(plan) {
+      const saved = new Map(plan.rows.map(r => [r.id, r]));
+      const removed = new Set(plan.removed);
+      // Match the current transcript by course, never by position. Posted grades
+      // leave the planner, and newly registered courses keep their defaults.
+      const rows = courses.filter(c => c.id && !removed.has(c.id)).map(c => {
+        const r = saved.get(c.id);
+        return r ? { ...c, name: r.name, grade: r.grade, credits: r.credits } : c;
+      });
+      for (const r of plan.rows) {
+        if (!r.id) rows.push({ code: "", name: r.name, grade: r.grade, credits: r.credits });
+      }
+      // When all results have been posted, keep the default blank planning row.
+      render(!ids.size && !rows.length && plan.rows.length ? courses : rows);
+    }
+
+    async function open(roll) {
+      box.inert = true;
+      status.textContent = "Loading plan…";
+      try {
+        const bytes = new TextEncoder().encode(JSON.stringify([roll, term]));
+        const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+        const id = "gpaPlan.v1." + Array.from(hash, b => b.toString(16).padStart(2, "0")).join("");
+        const plan = (await chrome.storage.local.get(id))[id];
+        if (plan && (!Array.isArray(plan.rows) || !Array.isArray(plan.removed) ||
+            !plan.rows.every(r => r && typeof r.name === "string" && typeof r.id === "string" &&
+              typeof r.credits === "string" && GRADES.includes(r.grade)))) throw Error("Invalid draft");
+        if (plan && edited && !confirm("Load your saved plan and replace the edits on this page?")) {
+          status.textContent = "Edits are unsaved";
+          return;
+        }
+        if (plan) restore(plan);
+        key = id;
+        identify.hidden = true;
+        status.textContent = plan ? "Restored from this device" : "Autosaves on this device";
+        if (edited && !plan) save();
+      } catch {
+        status.textContent = "Couldn’t load your plan. Autosave paused.";
+        identify.hidden = false;
+      } finally {
+        box.inert = false;
+      }
+    }
+
+    reset.onclick = () => {
+      if (!confirm("Reset this semester’s plan to the FLEX courses and clear your saved edits?")) return;
+      render(courses);
+      edited = false;
+      if (key) write(null);
+    };
+    // Profile dropdowns can be hidden while the transcript is open.
+    const profile = $$('input[id*="roll" i], input[name*="roll" i], .m-card-user__email, .m-topbar__username, .m-topbar__user-profile, header, [data-roll-no]');
+    const roll = profile.map(el => studentRoll(el.dataset.rollNo || el.value || txt(el))).find(Boolean)
+      || studentRoll(document.body.innerText);
+    identify.onclick = () => {
+      const id = roll || studentRoll(prompt("Enter your FLEX roll number to open your local plan.") || "");
+      if (id) open(id);
+      else status.textContent = "Enter a roll number like 23K-1234 to save";
+    };
+    if (roll) open(roll);
+    else {
+      identify.hidden = false;
+      status.textContent = "Roll number unavailable. Enter it to save or restore.";
+    }
+    return save;
+  }
 
   /* ========================================================== DARK MODE */
   function parseRGBA(c) {
@@ -279,7 +393,13 @@
           done: grade in GP
         });
       });
-      if (courses.length) sems.push({ label: `Semester ${sems.length + 1}`, courses });
+      if (courses.length) {
+        const label = `Semester ${sems.length + 1}`;
+        const heading = store.bindPlan ? contextLabel(t) : "";
+        const term = heading.match(/\b(?:spring|fall|summer|winter|autumn)\s*[-/]?\s*(?:20)?\d{2}\b/i)?.[0]
+          .toLowerCase().replace(/[\s/-]/g, "");
+        sems.push({ label, term, courses });
+      }
     });
     return sems;
   }
@@ -340,7 +460,15 @@
 
     const links = DEFAULT_LINKS;
     if (!current.length) current = await currentCoursesFromOtherPages(links);
-    if (!current.length) current = [{ code: "", name: "", credits: 3, grade: "A", done: false }];
+    const seen = new Map();
+    for (const c of current) {
+      const course = (c.code || c.name).trim().toUpperCase();
+      const occurrence = seen.get(course) || 0;
+      seen.set(course, occurrence + 1);
+      c.id = JSON.stringify([course, occurrence]);
+    }
+    const blank = { code: "", name: "", credits: 3, grade: "A" };
+    if (!current.length) current = [blank];
 
     let prevPts = 0, prevCr = 0;
     finished.forEach((c) => { prevPts += c.credits * GP[c.grade]; prevCr += c.credits; });
@@ -349,26 +477,34 @@
     const box = document.createElement("div");
     box.id = "flexh-gpa";
     box.className = "flexh-box";
-    const gOpts = (sel) => GRADES.map((g) => `<option ${g === sel ? "selected" : ""}>${g}</option>`).join("");
+    const gOpts = (sel) => GRADES.map((g) => `<option value="${g}" ${g === sel ? "selected" : ""}>${g} (${GP[g].toFixed(2)})</option>`).join("");
     const rowHtml = (c) => `
-      <tr data-code="${esc(c.code)}">
+      <tr data-code="${esc(c.code)}" data-id="${esc(c.id || "")}">
         <td><input class="fh-name" style="width:100%" placeholder="Course" value="${esc(c.name)}"></td>
-        <td><input class="fh-cr" type="number" min="0" step="0.5" style="width:60px" value="${c.credits}"></td>
-        <td><select class="fh-gr">${gOpts(c.grade || "A")}</select></td>
+        <td><input class="fh-cr" type="number" min="0" step="0.5" style="width:60px" value="${esc(c.credits)}"></td>
+        <td><select aria-label="Expected grade and points" class="fh-gr">${gOpts(c.grade || "A")}</select></td>
         <td><button type="button" class="flexh-sec fh-del" title="Remove">✕</button></td>
       </tr>`;
 
     box.innerHTML = `
-      <h3>🎯 GPA Planner</h3>
+      <div class="fh-heading">
+        <h3>🎯 GPA Planner</h3>
+        ${store.bindPlan ? `<span class="flexh-muted" id="fh-status" role="status"></span>
+        <button type="button" class="flexh-sec" id="fh-identify" hidden>Use roll number</button>
+        <button type="button" class="flexh-sec" id="fh-reset">Reset plan</button>` : ""}
+      </div>
       <div class="flexh-muted">Your finished semesters (from this transcript):</div>
       <div>${prevSems.map((s) => `<span class="flexh-chip">${esc(s.label)}: <b>${s.sgpa.toFixed(2)}</b></span>`).join("") || "<i>none found</i>"}</div>
       <div class="flexh-muted" style="margin-top:6px">Completed credits: <b>${fmt(prevCr)}</b> &middot; CGPA computed from grades: <b>${prevCr ? (prevPts / prevCr).toFixed(2) : "-"}</b>${shownCg ? ` &middot; transcript shows: <b>${esc(shownCg.replace(/\s+/g, " "))}</b>` : ""}</div>
       <hr style="border:0;border-top:1px solid var(--u-border);margin:12px 0">
       <div><b>This semester</b> — pick the grade you expect in each course</div>
-      <table id="fh-table"><tr><th>Course</th><th>Cr.</th><th>Expected grade</th><th></th></tr>${current.map(rowHtml).join("")}</table>
+      <table id="fh-table">
+        <thead><tr><th>Course</th><th>Cr.</th><th>Grade (points)</th><th></th></tr></thead>
+        <tbody id="fh-rows">${current.map(rowHtml).join("")}</tbody>
+      </table>
       <button type="button" id="fh-add">+ Add course</button>
       <button type="button" class="flexh-sec" id="fh-all">Set all to…</button>
-      <select id="fh-allsel">${gOpts("A")}</select>
+      <select id="fh-allsel" aria-label="Grade and points for all courses">${gOpts("A")}</select>
       <div class="flexh-results" id="fh-out"></div>
       ${current.some((c) => c.guess) ? '<div class="flexh-muted" style="margin-top:6px">Credit hours weren\'t found on the page, so 3 is assumed — adjust if needed.</div>' : ""}`;
 
@@ -395,12 +531,27 @@
         <div><div class="flexh-muted">Expected CGPA</div><div class="flexh-big">${cgpa.toFixed(2)}</div></div>
         <div><div class="flexh-muted">Total credits</div><div class="flexh-big">${fmt(totCr)}</div></div>`;
     };
-    box.addEventListener("input", calc);
-    box.addEventListener("change", calc);
+    const render = (courses) => {
+      $("#fh-rows", box).innerHTML = courses.map(rowHtml).join("");
+      $("#fh-allsel", box).value = "A";
+      calc();
+    };
+    const save = store.bindPlan?.(box, sems, current, render);
+    const update = () => {
+      calc();
+      save?.();
+    };
+    // Save text edits immediately and select changes once, including voice edits.
+    box.addEventListener("input", e => { if (e.target.matches("input")) update(); });
+    box.addEventListener("change", e => { if (!e?.target.matches("input, #fh-allsel")) update(); });
     box.addEventListener("click", (e) => {
-      if (e.target.id === "fh-add") { table.insertAdjacentHTML("beforeend", rowHtml({ code: "", name: "", credits: 3, grade: "A" })); calc(); }
-      else if (e.target.classList.contains("fh-del")) { e.target.closest("tr").remove(); calc(); }
-      else if (e.target.id === "fh-all") { const v = $("#fh-allsel", box).value; $$(".fh-gr", table).forEach((s) => (s.value = v)); calc(); }
+      if (e.target.id === "fh-add") $("#fh-rows", box).insertAdjacentHTML("beforeend", rowHtml(blank));
+      else if (e.target.classList.contains("fh-del")) e.target.closest("tr").remove();
+      else if (e.target.id === "fh-all") {
+        const grade = $("#fh-allsel", box).value;
+        $$(".fh-gr", table).forEach(s => { s.value = grade; });
+      } else return;
+      update();
     });
     calc();
   }

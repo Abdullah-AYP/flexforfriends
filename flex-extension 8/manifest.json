@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "FLEX Helper",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Dark mode, randomized course-feedback filler, marks totals and GPA calculator for FLEX (flexstudent.nu.edu.pk).",
   "permissions": ["storage"],
   "host_permissions": ["https://flexstudent.nu.edu.pk/*"],
